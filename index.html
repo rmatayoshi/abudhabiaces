@@ -3,876 +3,1314 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Ladies Doubles Tennis Tournament</title>
+    <title>Abu Dhabi Women's Tennis League</title>
+
+    <!-- Firebase SDKs (v9 compat) -->
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+
+    <!-- React 18 -->
     <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
     <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        .spin { animation: spin 1s linear infinite; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    </style>
 </head>
-<body>
+<body class="bg-gray-50">
     <div id="root"></div>
 
     <script type="text/babel">
-        const { useState, useEffect, useRef } = React;
+        const { useState, useEffect, useContext, createContext, useMemo } = React;
 
-        // Initial tournament data structure
-        const initialTeams = [
-            { id: 1, players: ['1.1', '1.2', '1.3', '1.4', '1.5'] },
-            { id: 2, players: ['2.1', '2.1', '2.1', '2.1', '2.1'] },
-            { id: 3, players: ['3.1', '3.1', '3.1', '3.1', '3.1'] },
-            { id: 4, players: ['4.1', '4.1', '4.1', '4.1', '4.1'] },
-            { id: 5, players: ['5.1', '5.1', '5.1', '5.1', '5.1'] },
-            { id: 6, players: ['6.1', '6.1', '6.1', '6.1', '6.1'] }
-        ];
+        // ================================================================
+        // FIREBASE CONFIGURATION
+        // ================================================================
+        // SETUP INSTRUCTIONS:
+        // 1. Go to https://console.firebase.google.com and create a project
+        // 2. Add a Web app to the project (</> icon)
+        // 3. Copy the config values below
+        // 4. Enable Authentication -> Sign-in method -> Email/Password
+        // 5. Create Firestore Database (Production mode)
+        // 6. Deploy the firestore.rules file to your project
+        // 7. (Optional) Set up Firebase Hosting for free deployment
+        // ================================================================
+        const firebaseConfig = {
+            apiKey:            "YOUR_API_KEY",
+            authDomain:        "YOUR_PROJECT_ID.firebaseapp.com",
+            projectId:         "YOUR_PROJECT_ID",
+            storageBucket:     "YOUR_PROJECT_ID.appspot.com",
+            messagingSenderId: "YOUR_SENDER_ID",
+            appId:             "YOUR_APP_ID"
+        };
 
-        function TournamentApp() {
-            // Check URL parameter to determine if admin mode
-            const urlParams = new URLSearchParams(window.location.search);
-            const isAdminMode = urlParams.get('admin') === 'true';
-            
-            const [currentView, setCurrentView] = useState(isAdminMode ? 'admin-teams' : 'home');
-            const [teams, setTeams] = useState(() => {
-                const saved = localStorage.getItem('tournamentTeams');
-                return saved ? JSON.parse(saved) : initialTeams;
-            });
-            const [matches, setMatches] = useState(() => {
-                const saved = localStorage.getItem('tournamentMatches');
-                return saved ? JSON.parse(saved) : [];
-            });
-            const [standings, setStandings] = useState({});
+        const CONFIG_READY = firebaseConfig.apiKey !== "YOUR_API_KEY";
+
+        if (CONFIG_READY) {
+            firebase.initializeApp(firebaseConfig);
+        }
+
+        const auth = CONFIG_READY ? firebase.auth() : null;
+        const db   = CONFIG_READY ? firebase.firestore() : null;
+
+        // ================================================================
+        // CONSTANTS
+        // ================================================================
+        const ROLES = {
+            ADMIN:   'admin',
+            CAPTAIN: 'captain',
+            PLAYER:  'player',
+            PENDING: 'pending',
+        };
+        const STATUS = {
+            SCHEDULED:  'scheduled',
+            COMPLETED:  'completed',
+            WALKOVER:   'walkover',
+            CANCELLED:  'cancelled',
+        };
+
+        const fmtDate = (ts) => {
+            if (!ts) return 'TBD';
+            const d = ts.toDate ? ts.toDate() : new Date(ts);
+            return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+        };
+
+        // ================================================================
+        // AUTH CONTEXT
+        // ================================================================
+        const AuthCtx = createContext(null);
+        const useAuth = () => useContext(AuthCtx);
+
+        // ================================================================
+        // ROOT
+        // ================================================================
+        function App() {
+            if (!CONFIG_READY) return <SetupGuide />;
+
+            const [loading,  setLoading]  = useState(true);
+            const [user,     setUser]     = useState(null);
+            const [profile,  setProfile]  = useState(null);
 
             useEffect(() => {
-                localStorage.setItem('tournamentTeams', JSON.stringify(teams));
-            }, [teams]);
-
-            useEffect(() => {
-                localStorage.setItem('tournamentMatches', JSON.stringify(matches));
-                calculateStandings();
-            }, [matches]);
-
-            const calculateStandings = () => {
-                const teamStats = {};
-                teams.forEach(team => {
-                    teamStats[team.id] = { 
-                        teamId: team.id, 
-                        matchesWon: 0, 
-                        gamesWon: 0, 
-                        gamesLost: 0,
-                        matchesPlayed: 0
-                    };
-                });
-
-                matches.forEach(match => {
-                    if (match.status === 'completed') {
-                        const team1Games = parseInt(match.team1Score) || 0;
-                        const team2Games = parseInt(match.team2Score) || 0;
-
-                        teamStats[match.team1].gamesWon += team1Games;
-                        teamStats[match.team1].gamesLost += team2Games;
-                        teamStats[match.team1].matchesPlayed += 1;
-
-                        teamStats[match.team2].gamesWon += team2Games;
-                        teamStats[match.team2].gamesLost += team1Games;
-                        teamStats[match.team2].matchesPlayed += 1;
-
-                        if (team1Games > team2Games) {
-                            teamStats[match.team1].matchesWon += 1;
-                        } else if (team2Games > team1Games) {
-                            teamStats[match.team2].matchesWon += 1;
-                        }
+                let profileUnsub = null;
+                const authUnsub = auth.onAuthStateChanged(firebaseUser => {
+                    if (profileUnsub) { profileUnsub(); profileUnsub = null; }
+                    if (firebaseUser) {
+                        setUser(firebaseUser);
+                        profileUnsub = db.collection('users').doc(firebaseUser.uid)
+                            .onSnapshot(doc => {
+                                setProfile(doc.exists ? { id: doc.id, ...doc.data() } : null);
+                                setLoading(false);
+                            }, () => setLoading(false));
+                    } else {
+                        setUser(null);
+                        setProfile(null);
+                        setLoading(false);
                     }
                 });
+                return () => { authUnsub(); if (profileUnsub) profileUnsub(); };
+            }, []);
 
-                setStandings(teamStats);
+            if (loading) return <Spinner message="Loading..." />;
+
+            const content = !user
+                ? <AuthViews />
+                : !profile
+                    ? <Spinner message="Loading profile..." />
+                    : profile.role === ROLES.PENDING
+                        ? <PendingScreen />
+                        : <MainApp />;
+
+            return (
+                <AuthCtx.Provider value={{ user, profile }}>
+                    {content}
+                </AuthCtx.Provider>
+            );
+        }
+
+        // ================================================================
+        // SETUP GUIDE (shown when Firebase is not configured yet)
+        // ================================================================
+        function SetupGuide() {
+            return (
+                <div className="min-h-screen bg-green-800 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-lg w-full">
+                        <div className="text-center mb-6">
+                            <div className="text-5xl mb-3">🎾</div>
+                            <h1 className="text-2xl font-bold text-gray-800">Abu Dhabi Women's Tennis League</h1>
+                            <p className="text-red-500 font-medium mt-2">Firebase not configured yet</p>
+                        </div>
+                        <div className="bg-gray-50 rounded-xl p-5 text-sm space-y-3 text-gray-700">
+                            <p className="font-semibold text-gray-800">Quick Setup (5 minutes):</p>
+                            <ol className="list-decimal list-inside space-y-2">
+                                <li>Go to <strong>console.firebase.google.com</strong> and create a project</li>
+                                <li>Click the <strong>&lt;/&gt; Web</strong> icon to add a web app</li>
+                                <li>Copy the <code className="bg-gray-200 px-1 rounded">firebaseConfig</code> values into this file</li>
+                                <li>Enable <strong>Authentication → Email/Password</strong></li>
+                                <li>Create a <strong>Firestore Database</strong> (Production mode)</li>
+                                <li>Deploy <strong>firestore.rules</strong> from the repo to Firestore</li>
+                                <li>Create the first admin user in Firebase Console → Authentication → Add user, then manually add a document in Firestore → users → {"{uid}"} with <code className="bg-gray-200 px-1 rounded">role: "admin"</code></li>
+                            </ol>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ================================================================
+        // SPINNER
+        // ================================================================
+        function Spinner({ message }) {
+            return (
+                <div className="min-h-screen flex items-center justify-center bg-green-50">
+                    <div className="text-center">
+                        <div className="text-5xl mb-4">🎾</div>
+                        <div className="text-green-700 font-semibold mb-3">{message}</div>
+                        <div className="spin inline-block w-7 h-7 border-4 border-green-300 border-t-green-700 rounded-full"></div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ================================================================
+        // PENDING SCREEN
+        // ================================================================
+        function PendingScreen() {
+            const { profile, user } = useAuth();
+            return (
+                <div className="min-h-screen flex items-center justify-center bg-green-50 p-4">
+                    <div className="bg-white rounded-2xl shadow-xl p-8 max-w-md w-full text-center">
+                        <div className="text-5xl mb-4">⏳</div>
+                        <h2 className="text-xl font-bold text-gray-800 mb-2">Account Pending Approval</h2>
+                        <p className="text-gray-600 mb-4">
+                            Hi <strong>{profile?.name || user?.email}</strong>! Your account is waiting for the league admin to approve it and assign you to a team.
+                        </p>
+                        <p className="text-sm text-gray-400 mb-6">Contact your admin if this is taking too long.</p>
+                        <button onClick={() => auth.signOut()} className="bg-gray-200 text-gray-700 px-6 py-2 rounded-lg hover:bg-gray-300 transition">
+                            Sign Out
+                        </button>
+                    </div>
+                </div>
+            );
+        }
+
+        // ================================================================
+        // AUTH VIEWS
+        // ================================================================
+        function AuthViews() {
+            const [view, setView] = useState('login');
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-green-900 to-green-700 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-2xl shadow-2xl p-8 w-full max-w-md">
+                        <div className="text-center mb-7">
+                            <div className="text-5xl mb-2">🎾</div>
+                            <h1 className="text-2xl font-bold text-gray-800">Abu Dhabi Women's<br/>Tennis League</h1>
+                        </div>
+                        {view === 'login'    && <LoginForm    onSwitch={setView} />}
+                        {view === 'register' && <RegisterForm onSwitch={setView} />}
+                        {view === 'reset'    && <ResetForm    onSwitch={setView} />}
+                    </div>
+                </div>
+            );
+        }
+
+        function LoginForm({ onSwitch }) {
+            const [email, setEmail] = useState('');
+            const [password, setPassword] = useState('');
+            const [error, setError] = useState('');
+            const [loading, setLoading] = useState(false);
+
+            const authErrors = {
+                'auth/user-not-found': 'No account with this email.',
+                'auth/wrong-password': 'Incorrect password.',
+                'auth/invalid-email': 'Invalid email address.',
+                'auth/too-many-requests': 'Too many failed attempts. Try again later.',
+                'auth/invalid-credential': 'Invalid email or password.',
             };
 
-            const updateTeams = (newTeams) => {
-                setTeams(newTeams);
-            };
-
-            const addMatch = (match) => {
-                const newMatch = {
-                    ...match,
-                    id: Date.now(),
-                    status: 'scheduled',
-                    team1Score: 0,
-                    team2Score: 0,
-                    time: match.time || ''
-                };
-                setMatches([...matches, newMatch]);
-            };
-
-            const editMatch = (matchId, updatedMatch) => {
-                setMatches(matches.map(match => 
-                    match.id === matchId 
-                        ? { ...match, ...updatedMatch }
-                        : match
-                ));
-            };
-
-            const updateMatchScore = (matchId, team1Score, team2Score, status) => {
-                setMatches(matches.map(match => 
-                    match.id === matchId 
-                        ? { ...match, team1Score, team2Score, status }
-                        : match
-                ));
-            };
-
-            const deleteMatch = (matchId) => {
-                setMatches(matches.filter(match => match.id !== matchId));
+            const submit = async (e) => {
+                e.preventDefault(); setError(''); setLoading(true);
+                try { await auth.signInWithEmailAndPassword(email, password); }
+                catch (err) { setError(authErrors[err.code] || 'Sign in failed. Please try again.'); }
+                finally { setLoading(false); }
             };
 
             return (
-                <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-50">
-                    <nav className="bg-white shadow-md">
-                        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-                            <div className="flex justify-between items-center h-16">
-                                <h1 className="text-2xl font-bold text-purple-600">🎾 Ladies Doubles Tournament</h1>
-                                <div className="flex space-x-2 overflow-x-auto">
-                                    {!isAdminMode ? (
-                                        // Public View Navigation
-                                        <>
-                                            <NavButton onClick={() => setCurrentView('home')} active={currentView === 'home'}>Home</NavButton>
-                                            <NavButton onClick={() => setCurrentView('teams')} active={currentView === 'teams'}>Teams</NavButton>
-                                            <NavButton onClick={() => setCurrentView('schedule')} active={currentView === 'schedule'}>Schedule</NavButton>
-                                            <NavButton onClick={() => setCurrentView('standings')} active={currentView === 'standings'}>Standings</NavButton>
-                                            <a href="?admin=true" className="px-4 py-2 rounded-md text-sm font-medium text-gray-400 hover:text-purple-600 whitespace-nowrap">
-                                                Admin →
-                                            </a>
-                                        </>
-                                    ) : (
-                                        // Admin View Navigation
-                                        <>
-                                            <NavButton onClick={() => setCurrentView('admin-teams')} active={currentView === 'admin-teams'}>Edit Teams</NavButton>
-                                            <NavButton onClick={() => setCurrentView('admin-matches')} active={currentView === 'admin-matches'}>Manage Matches</NavButton>
-                                            <NavButton onClick={() => setCurrentView('admin-scores')} active={currentView === 'admin-scores'}>Update Scores</NavButton>
-                                            <NavButton onClick={() => setCurrentView('admin-qr')} active={currentView === 'admin-qr'}>QR Code</NavButton>
-                                            <a href="?" className="px-4 py-2 rounded-md text-sm font-medium text-gray-400 hover:text-purple-600 whitespace-nowrap">
-                                                ← Public View
-                                            </a>
-                                        </>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                    </nav>
+                <form onSubmit={submit} className="space-y-4">
+                    <Field label="Email" type="email" value={email} onChange={setEmail} placeholder="your@email.com" />
+                    <Field label="Password" type="password" value={password} onChange={setPassword} placeholder="••••••••" />
+                    {error && <AlertBox type="error">{error}</AlertBox>}
+                    <Btn loading={loading}>Sign In</Btn>
+                    <div className="text-center space-y-1 text-sm">
+                        <button type="button" onClick={() => onSwitch('reset')} className="text-green-600 hover:underline block w-full">Forgot password?</button>
+                        <span className="text-gray-500">No account? </span>
+                        <button type="button" onClick={() => onSwitch('register')} className="text-green-600 hover:underline">Register here</button>
+                    </div>
+                </form>
+            );
+        }
 
-                    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-                        {!isAdminMode ? (
-                            // Public Views
-                            <>
-                                {currentView === 'home' && <HomeView matches={matches} standings={standings} teams={teams} />}
-                                {currentView === 'teams' && <TeamsView teams={teams} />}
-                                {currentView === 'schedule' && <ScheduleView matches={matches} teams={teams} />}
-                                {currentView === 'standings' && <StandingsView standings={standings} teams={teams} />}
-                            </>
-                        ) : (
-                            // Admin Views
-                            <>
-                                {currentView === 'admin-teams' && <TeamEditor teams={teams} updateTeams={updateTeams} />}
-                                {currentView === 'admin-matches' && <MatchManager matches={matches} addMatch={addMatch} editMatch={editMatch} deleteMatch={deleteMatch} teams={teams} />}
-                                {currentView === 'admin-scores' && <ScoresView matches={matches} teams={teams} updateMatchScore={updateMatchScore} />}
-                                {currentView === 'admin-qr' && <QRCodeView />}
-                            </>
-                        )}
+        function RegisterForm({ onSwitch }) {
+            const [name, setName] = useState('');
+            const [email, setEmail] = useState('');
+            const [password, setPassword] = useState('');
+            const [confirm, setConfirm] = useState('');
+            const [error, setError] = useState('');
+            const [loading, setLoading] = useState(false);
+
+            const authErrors = {
+                'auth/email-already-in-use': 'An account with this email already exists.',
+                'auth/invalid-email': 'Invalid email address.',
+                'auth/weak-password': 'Password must be at least 6 characters.',
+            };
+
+            const submit = async (e) => {
+                e.preventDefault(); setError('');
+                if (password !== confirm) { setError('Passwords do not match.'); return; }
+                if (password.length < 8) { setError('Password must be at least 8 characters.'); return; }
+                setLoading(true);
+                try {
+                    const cred = await auth.createUserWithEmailAndPassword(email, password);
+                    await db.collection('users').doc(cred.user.uid).set({
+                        name: name.trim(),
+                        email: email.toLowerCase().trim(),
+                        role: ROLES.PENDING,
+                        teamId: null,
+                        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    });
+                    await cred.user.updateProfile({ displayName: name.trim() });
+                } catch (err) {
+                    setError(authErrors[err.code] || 'Registration failed. Please try again.');
+                } finally { setLoading(false); }
+            };
+
+            return (
+                <form onSubmit={submit} className="space-y-4">
+                    <Field label="Full Name" value={name} onChange={setName} placeholder="Your full name" />
+                    <Field label="Email" type="email" value={email} onChange={setEmail} placeholder="your@email.com" />
+                    <Field label="Password" type="password" value={password} onChange={setPassword} placeholder="Min 8 characters" />
+                    <Field label="Confirm Password" type="password" value={confirm} onChange={setConfirm} placeholder="Repeat password" />
+                    {error && <AlertBox type="error">{error}</AlertBox>}
+                    <Btn loading={loading}>Create Account</Btn>
+                    <div className="text-center">
+                        <button type="button" onClick={() => onSwitch('login')} className="text-sm text-green-600 hover:underline">Already have an account? Sign in</button>
+                    </div>
+                </form>
+            );
+        }
+
+        function ResetForm({ onSwitch }) {
+            const [email, setEmail] = useState('');
+            const [sent, setSent] = useState(false);
+            const [error, setError] = useState('');
+            const [loading, setLoading] = useState(false);
+
+            const submit = async (e) => {
+                e.preventDefault(); setError(''); setLoading(true);
+                try { await auth.sendPasswordResetEmail(email); setSent(true); }
+                catch { setError('Could not send reset email. Check the address and try again.'); }
+                finally { setLoading(false); }
+            };
+
+            if (sent) return (
+                <div className="text-center">
+                    <div className="text-4xl mb-3">📧</div>
+                    <p className="text-gray-700 mb-4">Check your email for a reset link.</p>
+                    <button onClick={() => onSwitch('login')} className="text-green-600 hover:underline text-sm">Back to login</button>
+                </div>
+            );
+
+            return (
+                <form onSubmit={submit} className="space-y-4">
+                    <p className="font-semibold text-gray-700">Reset Password</p>
+                    <Field label="Email" type="email" value={email} onChange={setEmail} placeholder="your@email.com" />
+                    {error && <AlertBox type="error">{error}</AlertBox>}
+                    <Btn loading={loading}>Send Reset Link</Btn>
+                    <div className="text-center">
+                        <button type="button" onClick={() => onSwitch('login')} className="text-sm text-green-600 hover:underline">Back to login</button>
+                    </div>
+                </form>
+            );
+        }
+
+        // ================================================================
+        // MAIN APP
+        // ================================================================
+        function MainApp() {
+            const { profile } = useAuth();
+            const [view, setView] = useState('home');
+            const [teams,   setTeams]   = useState([]);
+            const [matches, setMatches] = useState([]);
+            const [users,   setUsers]   = useState([]);
+
+            useEffect(() => {
+                const u1 = db.collection('teams').orderBy('name').onSnapshot(
+                    s => setTeams(s.docs.map(d => ({ id: d.id, ...d.data() }))));
+                const u2 = db.collection('matches').orderBy('date').onSnapshot(
+                    s => setMatches(s.docs.map(d => ({ id: d.id, ...d.data() }))));
+                const u3 = db.collection('users').onSnapshot(
+                    s => setUsers(s.docs.map(d => ({ id: d.id, ...d.data() }))));
+                return () => { u1(); u2(); u3(); };
+            }, []);
+
+            const standings = useMemo(() => {
+                const stats = {};
+                teams.forEach(t => {
+                    stats[t.id] = { teamId: t.id, name: t.name, played: 0, won: 0, lost: 0, points: 0 };
+                });
+                matches.forEach(m => {
+                    if (m.status !== STATUS.COMPLETED && m.status !== STATUS.WALKOVER) return;
+                    if (!stats[m.team1Id] || !stats[m.team2Id]) return;
+                    stats[m.team1Id].played++;
+                    stats[m.team2Id].played++;
+                    if (m.winnerId === m.team1Id) {
+                        stats[m.team1Id].won++;  stats[m.team1Id].points += 3;
+                        stats[m.team2Id].lost++; stats[m.team2Id].points += 1;
+                    } else if (m.winnerId === m.team2Id) {
+                        stats[m.team2Id].won++;  stats[m.team2Id].points += 3;
+                        stats[m.team1Id].lost++; stats[m.team1Id].points += 1;
+                    }
+                });
+                return Object.values(stats).sort((a, b) => b.points - a.points || b.won - a.won);
+            }, [teams, matches]);
+
+            const isAdmin   = profile.role === ROLES.ADMIN;
+            const isCaptain = profile.role === ROLES.CAPTAIN || isAdmin;
+
+            const navItems = [
+                { key: 'home',           label: 'Home',           show: true },
+                { key: 'teams',          label: 'Teams',          show: true },
+                { key: 'schedule',       label: 'Schedule',       show: true },
+                { key: 'standings',      label: 'Standings',      show: true },
+                { key: 'my-dashboard',   label: 'My Dashboard',   show: true },
+                { key: 'submit-result',  label: 'Submit Result',  show: isCaptain },
+                { key: 'admin',          label: 'Admin Panel',    show: isAdmin },
+            ].filter(i => i.show);
+
+            const ctx = { teams, matches, users, standings, setView };
+
+            return (
+                <div className="min-h-screen bg-gray-50">
+                    <NavBar navItems={navItems} view={view} setView={setView} />
+                    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+                        {view === 'home'          && <HomeView       {...ctx} />}
+                        {view === 'teams'         && <TeamsView      {...ctx} />}
+                        {view === 'schedule'      && <ScheduleView   {...ctx} />}
+                        {view === 'standings'     && <StandingsView  {...ctx} />}
+                        {view === 'my-dashboard'  && <MyDashboard    {...ctx} />}
+                        {view === 'submit-result' && isCaptain && <SubmitResult {...ctx} />}
+                        {view === 'admin'         && isAdmin    && <AdminPanel  {...ctx} />}
                     </main>
                 </div>
             );
         }
 
-        function NavButton({ onClick, active, children }) {
+        // ================================================================
+        // NAV BAR
+        // ================================================================
+        function NavBar({ navItems, view, setView }) {
+            const { profile } = useAuth();
+            const [open, setOpen] = useState(false);
+            const roleBadge = {
+                [ROLES.ADMIN]:   'bg-red-100 text-red-700',
+                [ROLES.CAPTAIN]: 'bg-blue-100 text-blue-700',
+                [ROLES.PLAYER]:  'bg-green-100 text-green-700',
+            };
+
             return (
-                <button
-                    onClick={onClick}
-                    className={`px-4 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
-                        active 
-                            ? 'bg-purple-600 text-white' 
-                            : 'text-gray-700 hover:bg-purple-100'
-                    }`}
-                >
-                    {children}
-                </button>
+                <nav className="bg-green-800 text-white shadow-lg">
+                    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                        <div className="flex justify-between items-center h-16">
+                            <div className="flex items-center gap-2">
+                                <span className="text-2xl">🎾</span>
+                                <span className="font-bold hidden sm:block">Abu Dhabi Women's Tennis League</span>
+                                <span className="font-bold sm:hidden">ADWL</span>
+                            </div>
+                            {/* Desktop */}
+                            <div className="hidden md:flex items-center gap-1">
+                                {navItems.map(item => (
+                                    <button key={item.key} onClick={() => setView(item.key)}
+                                        className={`px-3 py-2 rounded-md text-sm font-medium transition ${view === item.key ? 'bg-green-600' : 'text-green-100 hover:bg-green-700'}`}>
+                                        {item.label}
+                                    </button>
+                                ))}
+                                <div className="ml-4 flex items-center gap-2 pl-4 border-l border-green-700">
+                                    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${roleBadge[profile.role]}`}>{profile.role}</span>
+                                    <span className="text-sm text-green-200 max-w-[120px] truncate">{profile.name}</span>
+                                    <button onClick={() => auth.signOut()} className="ml-1 bg-green-700 hover:bg-red-600 px-3 py-1.5 rounded-md text-sm transition">Sign Out</button>
+                                </div>
+                            </div>
+                            {/* Mobile hamburger */}
+                            <button onClick={() => setOpen(!open)} className="md:hidden p-2 rounded hover:bg-green-700">
+                                <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    {open
+                                        ? <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                                        : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />}
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                    {open && (
+                        <div className="md:hidden bg-green-900 px-2 pb-3 space-y-1">
+                            {navItems.map(item => (
+                                <button key={item.key} onClick={() => { setView(item.key); setOpen(false); }}
+                                    className={`w-full text-left px-3 py-2 rounded-md text-sm font-medium ${view === item.key ? 'bg-green-600' : 'text-green-100 hover:bg-green-700'}`}>
+                                    {item.label}
+                                </button>
+                            ))}
+                            <div className="pt-2 border-t border-green-700 px-3 flex justify-between items-center">
+                                <div className="text-sm">
+                                    {profile.name}
+                                    <span className={`ml-2 text-xs px-2 py-0.5 rounded-full ${roleBadge[profile.role]}`}>{profile.role}</span>
+                                </div>
+                                <button onClick={() => auth.signOut()} className="bg-green-700 hover:bg-red-600 px-3 py-1 rounded text-sm transition">Sign Out</button>
+                            </div>
+                        </div>
+                    )}
+                </nav>
             );
         }
 
+        // ================================================================
+        // HOME VIEW
+        // ================================================================
         function HomeView({ matches, standings, teams }) {
-            const nextMatches = matches
-                .filter(m => m.status === 'scheduled' || m.status === 'in-progress')
-                .slice(0, 4);
-
-            const sortedStandings = Object.values(standings)
-                .sort((a, b) => {
-                    if (b.gamesWon !== a.gamesWon) return b.gamesWon - a.gamesWon;
-                    return (b.gamesWon - b.gamesLost) - (a.gamesWon - a.gamesLost);
-                })
-                .slice(0, 3);
+            const teamName = id => teams.find(t => t.id === id)?.name || 'TBD';
+            const upcoming = matches.filter(m => m.status === STATUS.SCHEDULED).slice(0, 4);
+            const recent   = matches.filter(m => m.status === STATUS.COMPLETED).slice(-4).reverse();
 
             return (
                 <div className="space-y-6">
-                    <div className="bg-white rounded-lg shadow-md p-6">
-                        <h2 className="text-2xl font-bold text-gray-800 mb-4">Welcome to the Tournament</h2>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                            <StatCard title="Total Teams" value="6" icon="👥" />
-                            <StatCard title="Total Matches" value={matches.length} icon="🎾" />
-                            <StatCard title="Courts Available" value="4" icon="🏟️" />
-                        </div>
+                    <div className="bg-gradient-to-r from-green-800 to-green-600 text-white rounded-2xl p-8 text-center shadow">
+                        <h2 className="text-3xl font-bold mb-1">Welcome to ADWL</h2>
+                        <p className="text-green-100">Abu Dhabi Women's Tennis League</p>
                     </div>
-
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <div className="bg-white rounded-lg shadow-md p-6">
-                            <h3 className="text-xl font-bold text-gray-800 mb-4">Next Matches</h3>
-                            {nextMatches.length > 0 ? (
-                                <div className="space-y-3">
-                                    {nextMatches.map(match => (
-                                        <MatchCard key={match.id} match={match} teams={teams} compact />
-                                    ))}
-                                </div>
-                            ) : (
-                                <p className="text-gray-500">No upcoming matches scheduled</p>
-                            )}
-                        </div>
-
-                        <div className="bg-white rounded-lg shadow-md p-6">
-                            <h3 className="text-xl font-bold text-gray-800 mb-4">Top Teams</h3>
-                            {sortedStandings.length > 0 ? (
-                                <div className="space-y-3">
-                                    {sortedStandings.map((team, index) => (
-                                        <div key={team.teamId} className="flex items-center justify-between p-3 bg-purple-50 rounded-lg">
-                                            <div className="flex items-center space-x-3">
-                                                <span className="text-2xl font-bold text-purple-600">#{index + 1}</span>
-                                                <span className="font-semibold">Team {team.teamId}</span>
-                                            </div>
-                                            <div className="text-right">
-                                                <div className="font-bold text-purple-600">{team.gamesWon} games</div>
-                                                <div className="text-sm text-gray-600">{team.matchesPlayed} matches</div>
-                                            </div>
+                    <div className="grid md:grid-cols-3 gap-5">
+                        <Card title="📅 Upcoming Matches">
+                            {upcoming.length === 0
+                                ? <Empty>No upcoming matches scheduled</Empty>
+                                : upcoming.map(m => (
+                                    <div key={m.id} className="mb-3 pb-3 border-b border-gray-100 last:border-0">
+                                        <div className="font-medium text-sm text-gray-800">{teamName(m.team1Id)} vs {teamName(m.team2Id)}</div>
+                                        <div className="text-xs text-gray-400">{fmtDate(m.date)}{m.venue && ` • ${m.venue}`}</div>
+                                    </div>
+                                ))}
+                        </Card>
+                        <Card title="📊 Recent Results">
+                            {recent.length === 0
+                                ? <Empty>No results yet</Empty>
+                                : recent.map(m => (
+                                    <div key={m.id} className="mb-3 pb-3 border-b border-gray-100 last:border-0">
+                                        <div className="text-sm">
+                                            <span className={m.winnerId === m.team1Id ? 'font-bold text-green-700' : 'text-gray-500'}>{teamName(m.team1Id)}</span>
+                                            <span className="text-gray-300 mx-1">vs</span>
+                                            <span className={m.winnerId === m.team2Id ? 'font-bold text-green-700' : 'text-gray-500'}>{teamName(m.team2Id)}</span>
                                         </div>
-                                    ))}
-                                </div>
-                            ) : (
-                                <p className="text-gray-500">No results yet</p>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            );
-        }
-
-        function StatCard({ title, value, icon }) {
-            return (
-                <div className="bg-gradient-to-br from-purple-100 to-pink-100 p-4 rounded-lg">
-                    <div className="flex items-center justify-between">
-                        <div>
-                            <p className="text-sm text-gray-600">{title}</p>
-                            <p className="text-3xl font-bold text-purple-600">{value}</p>
-                        </div>
-                        <span className="text-4xl">{icon}</span>
-                    </div>
-                </div>
-            );
-        }
-
-        function TeamsView({ teams }) {
-            return (
-                <div className="space-y-4">
-                    <h2 className="text-2xl font-bold text-gray-800">Teams & Players</h2>
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {teams.map(team => (
-                            <div key={team.id} className="bg-white rounded-lg shadow-md p-6">
-                                <h3 className="text-xl font-bold text-purple-600 mb-4">Team {team.id}</h3>
-                                <div className="space-y-2">
-                                    {team.players.map((player, index) => (
-                                        <div key={index} className="flex items-center justify-between p-2 bg-purple-50 rounded">
-                                            <span className="font-medium">Player {index + 1}</span>
-                                            <span className="px-3 py-1 bg-purple-200 text-purple-800 rounded-full text-sm font-semibold">
-                                                Level {player}
-                                            </span>
+                                        {m.score && <div className="text-xs text-green-600 font-mono">{m.score}</div>}
+                                    </div>
+                                ))}
+                        </Card>
+                        <Card title="🏆 Standings">
+                            {standings.length === 0
+                                ? <Empty>Season not started</Empty>
+                                : standings.slice(0, 5).map((s, i) => (
+                                    <div key={s.teamId} className="flex items-center justify-between mb-2">
+                                        <div className="flex items-center gap-2">
+                                            <span>{['🥇','🥈','🥉'][i] || `${i+1}.`}</span>
+                                            <span className="text-sm font-medium text-gray-800">{s.name}</span>
                                         </div>
-                                    ))}
-                                </div>
-                            </div>
-                        ))}
+                                        <span className="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full font-bold">{s.points} pts</span>
+                                    </div>
+                                ))}
+                        </Card>
                     </div>
                 </div>
             );
         }
 
+        // ================================================================
+        // TEAMS VIEW
+        // ================================================================
+        function TeamsView({ teams, users }) {
+            if (teams.length === 0) return <PageShell title="Teams"><Empty>No teams yet.</Empty></PageShell>;
+
+            return (
+                <PageShell title="Teams">
+                    <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {teams.map(team => {
+                            const members = users.filter(u => u.teamId === team.id && u.role !== ROLES.PENDING);
+                            const captain = users.find(u => u.id === team.captainId);
+                            return (
+                                <div key={team.id} className="bg-white rounded-xl shadow-sm p-5">
+                                    <div className="flex items-center gap-3 mb-4">
+                                        <div className="w-11 h-11 rounded-full flex items-center justify-center text-white font-bold text-lg shadow"
+                                            style={{ backgroundColor: team.color || '#166534' }}>
+                                            {team.name[0]}
+                                        </div>
+                                        <div>
+                                            <h3 className="font-bold text-gray-800">{team.name}</h3>
+                                            {captain && <p className="text-xs text-gray-500">Captain: {captain.name}</p>}
+                                        </div>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        {members.length === 0
+                                            ? <p className="text-xs text-gray-400">No players assigned</p>
+                                            : members.map(m => (
+                                                <div key={m.id} className="flex items-center gap-2 text-sm text-gray-700">
+                                                    <span className="w-2 h-2 rounded-full bg-green-400 flex-shrink-0"></span>
+                                                    {m.name}
+                                                    {m.role === ROLES.CAPTAIN && <span className="text-xs bg-blue-100 text-blue-600 px-1.5 rounded">Captain</span>}
+                                                </div>
+                                            ))}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </PageShell>
+            );
+        }
+
+        // ================================================================
+        // SCHEDULE VIEW
+        // ================================================================
         function ScheduleView({ matches, teams }) {
-            const groupedByCourt = matches.reduce((acc, match) => {
-                if (!acc[match.court]) acc[match.court] = [];
-                acc[match.court].push(match);
+            const teamName = id => teams.find(t => t.id === id)?.name || 'TBD';
+            const statusStyle = {
+                scheduled:  'bg-blue-100 text-blue-700',
+                completed:  'bg-green-100 text-green-700',
+                walkover:   'bg-yellow-100 text-yellow-700',
+                cancelled:  'bg-red-100 text-red-700',
+            };
+
+            const grouped = matches.reduce((acc, m) => {
+                const key = m.round || 'General';
+                if (!acc[key]) acc[key] = [];
+                acc[key].push(m);
                 return acc;
             }, {});
 
             return (
-                <div className="space-y-4">
-                    <h2 className="text-2xl font-bold text-gray-800">Match Schedule</h2>
-                    
-                    {Object.keys(groupedByCourt).sort((a, b) => a - b).map(court => (
-                        <div key={court} className="bg-white rounded-lg shadow-md p-6">
-                            <h3 className="text-xl font-bold text-purple-600 mb-4">Court {court}</h3>
-                            <div className="space-y-3">
-                                {groupedByCourt[court].map(match => (
-                                    <MatchCard key={match.id} match={match} teams={teams} />
-                                ))}
-                            </div>
-                        </div>
-                    ))}
-                    
-                    {matches.length === 0 && (
-                        <div className="bg-white rounded-lg shadow-md p-6 text-center text-gray-500">
-                            No matches scheduled yet. Add matches in the Admin panel.
-                        </div>
-                    )}
-                </div>
-            );
-        }
-
-        function MatchCard({ match, teams, compact = false }) {
-            const statusColors = {
-                'scheduled': 'bg-gray-100 text-gray-700',
-                'in-progress': 'bg-yellow-100 text-yellow-800',
-                'completed': 'bg-green-100 text-green-800'
-            };
-
-            return (
-                <div className="border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow">
-                    <div className="flex justify-between items-start mb-2">
-                        <div className="flex-1">
-                            <div className="flex items-center justify-between mb-2">
-                                <span className="font-bold text-lg">Team {match.team1}</span>
-                                {match.status === 'completed' && (
-                                    <span className="text-2xl font-bold text-purple-600">{match.team1Score}</span>
-                                )}
-                            </div>
-                            <div className="flex items-center justify-between">
-                                <span className="font-bold text-lg">Team {match.team2}</span>
-                                {match.status === 'completed' && (
-                                    <span className="text-2xl font-bold text-purple-600">{match.team2Score}</span>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                    <div className="flex justify-between items-center text-sm mt-3">
-                        <div className="flex flex-col gap-1">
-                            <span className="text-gray-600">Court {match.court}</span>
-                            {match.time && <span className="text-purple-600 font-semibold">🕐 {match.time}</span>}
-                        </div>
-                        <span className={`px-3 py-1 rounded-full text-xs font-semibold ${statusColors[match.status]}`}>
-                            {match.status}
-                        </span>
-                    </div>
-                    {match.players && (
-                        <div className="mt-2 text-xs text-gray-600">
-                            {match.players}
-                        </div>
-                    )}
-                </div>
-            );
-        }
-
-        function ScoresView({ matches, teams, updateMatchScore }) {
-            const activeMatches = matches.filter(m => m.status !== 'completed');
-
-            return (
-                <div className="space-y-4">
-                    <h2 className="text-2xl font-bold text-gray-800">Update Scores</h2>
-                    
-                    {activeMatches.length > 0 ? (
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                            {activeMatches.map(match => (
-                                <ScoreCard 
-                                    key={match.id} 
-                                    match={match} 
-                                    teams={teams}
-                                    updateMatchScore={updateMatchScore}
-                                />
-                            ))}
-                        </div>
-                    ) : (
-                        <div className="bg-white rounded-lg shadow-md p-6 text-center text-gray-500">
-                            All matches completed!
-                        </div>
-                    )}
-                </div>
-            );
-        }
-
-        function ScoreCard({ match, teams, updateMatchScore }) {
-            const [team1Score, setTeam1Score] = useState(match.team1Score || 0);
-            const [team2Score, setTeam2Score] = useState(match.team2Score || 0);
-
-            const handleStart = () => {
-                updateMatchScore(match.id, team1Score, team2Score, 'in-progress');
-            };
-
-            const handleComplete = () => {
-                updateMatchScore(match.id, team1Score, team2Score, 'completed');
-            };
-
-            return (
-                <div className="bg-white rounded-lg shadow-md p-6">
-                    <div className="flex justify-between items-center mb-4">
-                        <h3 className="font-bold text-gray-800">Court {match.court}</h3>
-                        <span className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                            match.status === 'in-progress' ? 'bg-yellow-100 text-yellow-800' : 'bg-gray-100 text-gray-700'
-                        }`}>
-                            {match.status}
-                        </span>
-                    </div>
-
-                    <div className="space-y-4">
-                        <div className="flex items-center justify-between">
-                            <span className="font-semibold text-lg">Team {match.team1}</span>
-                            <div className="flex items-center space-x-2">
-                                <button 
-                                    onClick={() => setTeam1Score(Math.max(0, team1Score - 1))}
-                                    className="w-8 h-8 bg-red-500 text-white rounded-full hover:bg-red-600"
-                                >
-                                    -
-                                </button>
-                                <input 
-                                    type="number" 
-                                    value={team1Score}
-                                    onChange={(e) => setTeam1Score(parseInt(e.target.value) || 0)}
-                                    className="w-16 text-center text-2xl font-bold border-2 border-purple-300 rounded-lg"
-                                />
-                                <button 
-                                    onClick={() => setTeam1Score(team1Score + 1)}
-                                    className="w-8 h-8 bg-green-500 text-white rounded-full hover:bg-green-600"
-                                >
-                                    +
-                                </button>
-                            </div>
-                        </div>
-
-                        <div className="flex items-center justify-between">
-                            <span className="font-semibold text-lg">Team {match.team2}</span>
-                            <div className="flex items-center space-x-2">
-                                <button 
-                                    onClick={() => setTeam2Score(Math.max(0, team2Score - 1))}
-                                    className="w-8 h-8 bg-red-500 text-white rounded-full hover:bg-red-600"
-                                >
-                                    -
-                                </button>
-                                <input 
-                                    type="number" 
-                                    value={team2Score}
-                                    onChange={(e) => setTeam2Score(parseInt(e.target.value) || 0)}
-                                    className="w-16 text-center text-2xl font-bold border-2 border-purple-300 rounded-lg"
-                                />
-                                <button 
-                                    onClick={() => setTeam2Score(team2Score + 1)}
-                                    className="w-8 h-8 bg-green-500 text-white rounded-full hover:bg-green-600"
-                                >
-                                    +
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    {match.players && (
-                        <div className="mt-3 text-sm text-gray-600 border-t pt-3">
-                            {match.players}
-                        </div>
-                    )}
-
-                    <div className="mt-6 flex space-x-2">
-                        {match.status === 'scheduled' && (
-                            <button 
-                                onClick={handleStart}
-                                className="flex-1 bg-yellow-500 text-white py-2 rounded-lg hover:bg-yellow-600 font-semibold"
-                            >
-                                Start Match
-                            </button>
-                        )}
-                        {match.status === 'in-progress' && (
-                            <button 
-                                onClick={handleComplete}
-                                className="flex-1 bg-green-500 text-white py-2 rounded-lg hover:bg-green-600 font-semibold"
-                            >
-                                Complete Match
-                            </button>
-                        )}
-                    </div>
-                </div>
-            );
-        }
-
-        function StandingsView({ standings, teams }) {
-            const sortedStandings = Object.values(standings).sort((a, b) => {
-                if (b.gamesWon !== a.gamesWon) return b.gamesWon - a.gamesWon;
-                return (b.gamesWon - b.gamesLost) - (a.gamesWon - a.gamesLost);
-            });
-
-            return (
-                <div className="space-y-4">
-                    <h2 className="text-2xl font-bold text-gray-800">Tournament Standings</h2>
-                    
-                    <div className="bg-white rounded-lg shadow-md overflow-hidden">
-                        <table className="w-full">
-                            <thead className="bg-purple-600 text-white">
-                                <tr>
-                                    <th className="px-6 py-3 text-left">Rank</th>
-                                    <th className="px-6 py-3 text-left">Team</th>
-                                    <th className="px-6 py-3 text-center">Matches Won</th>
-                                    <th className="px-6 py-3 text-center">Games Won</th>
-                                    <th className="px-6 py-3 text-center">Games Lost</th>
-                                    <th className="px-6 py-3 text-center">Difference</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {sortedStandings.map((team, index) => (
-                                    <tr key={team.teamId} className={`border-b ${index % 2 === 0 ? 'bg-purple-50' : 'bg-white'}`}>
-                                        <td className="px-6 py-4">
-                                            <span className="text-xl font-bold text-purple-600">#{index + 1}</span>
-                                        </td>
-                                        <td className="px-6 py-4 font-semibold">Team {team.teamId}</td>
-                                        <td className="px-6 py-4 text-center">{team.matchesWon}</td>
-                                        <td className="px-6 py-4 text-center font-bold text-green-600">{team.gamesWon}</td>
-                                        <td className="px-6 py-4 text-center font-bold text-red-600">{team.gamesLost}</td>
-                                        <td className="px-6 py-4 text-center font-bold">
-                                            {team.gamesWon - team.gamesLost > 0 ? '+' : ''}{team.gamesWon - team.gamesLost}
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-
-                    {sortedStandings.length > 0 && (
-                        <div className="bg-gradient-to-r from-yellow-400 to-yellow-500 rounded-lg shadow-lg p-6">
-                            <h3 className="text-2xl font-bold text-gray-800 mb-2">🏆 Current Leader</h3>
-                            <p className="text-3xl font-bold text-gray-900">Team {sortedStandings[0].teamId}</p>
-                            <p className="text-lg text-gray-800 mt-1">{sortedStandings[0].gamesWon} games won</p>
-                        </div>
-                    )}
-                </div>
-            );
-        }
-
-        function QRCodeView() {
-            const qrRef = useRef(null);
-            const publicUrl = window.location.origin + window.location.pathname;
-
-            useEffect(() => {
-                if (qrRef.current && qrRef.current.innerHTML === '') {
-                    new QRCode(qrRef.current, {
-                        text: publicUrl,
-                        width: 256,
-                        height: 256,
-                    });
-                }
-            }, []);
-
-            return (
-                <div className="space-y-6">
-                    <div className="bg-white rounded-lg shadow-md p-6 text-center">
-                        <h2 className="text-2xl font-bold text-gray-800 mb-4">Share Tournament with Participants</h2>
-                        <div className="mb-6">
-                            <div ref={qrRef} className="inline-block"></div>
-                        </div>
-                        <div className="bg-purple-50 rounded-lg p-4 mb-4">
-                            <p className="text-sm font-medium text-gray-700 mb-2">Public URL (for participants):</p>
-                            <code className="text-purple-600 font-mono break-all">{publicUrl}</code>
-                        </div>
-                        <div className="bg-orange-50 rounded-lg p-4">
-                            <p className="text-sm font-medium text-gray-700 mb-2">Admin URL (for you):</p>
-                            <code className="text-orange-600 font-mono break-all">{publicUrl}?admin=true</code>
-                        </div>
-                        <p className="mt-6 text-gray-600">Participants can scan the QR code or visit the public URL to follow the tournament!</p>
-                    </div>
-                </div>
-            );
-        }
-
-        function TeamEditor({ teams, updateTeams }) {
-            const [editedTeams, setEditedTeams] = useState(JSON.parse(JSON.stringify(teams)));
-
-            const handlePlayerChange = (teamIndex, playerIndex, value) => {
-                const newTeams = [...editedTeams];
-                newTeams[teamIndex].players[playerIndex] = value;
-                setEditedTeams(newTeams);
-            };
-
-            const handleSave = () => {
-                updateTeams(editedTeams);
-                alert('Teams updated successfully!');
-            };
-
-            return (
-                <div className="space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {editedTeams.map((team, teamIndex) => (
-                            <div key={team.id} className="bg-white rounded-lg shadow-md p-6">
-                                <h3 className="text-xl font-bold text-purple-600 mb-4">Team {team.id}</h3>
+                <PageShell title="Schedule">
+                    {matches.length === 0
+                        ? <Empty>No matches scheduled yet.</Empty>
+                        : Object.entries(grouped).map(([round, ms]) => (
+                            <div key={round} className="mb-6">
+                                <h3 className="text-base font-semibold text-gray-600 uppercase tracking-wide mb-2">{round}</h3>
                                 <div className="space-y-2">
-                                    {team.players.map((player, playerIndex) => (
-                                        <div key={playerIndex} className="flex items-center space-x-2">
-                                            <span className="text-sm font-medium w-20">Player {playerIndex + 1}:</span>
-                                            <input 
-                                                type="text"
-                                                value={player}
-                                                onChange={(e) => handlePlayerChange(teamIndex, playerIndex, e.target.value)}
-                                                className="flex-1 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                                placeholder="e.g., 1.1"
-                                            />
+                                    {ms.map(m => (
+                                        <div key={m.id} className="bg-white rounded-xl shadow-sm p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                            <div>
+                                                <div className="flex items-center gap-2 font-medium text-gray-800">
+                                                    <span className={m.winnerId === m.team1Id ? 'text-green-700 font-bold' : ''}>{teamName(m.team1Id)}</span>
+                                                    <span className="text-gray-300 text-sm">vs</span>
+                                                    <span className={m.winnerId === m.team2Id ? 'text-green-700 font-bold' : ''}>{teamName(m.team2Id)}</span>
+                                                </div>
+                                                {m.score && <div className="text-sm text-green-600 font-mono mt-0.5">{m.score}</div>}
+                                                <div className="text-xs text-gray-400 mt-1">
+                                                    {fmtDate(m.date)}{m.time && ` • ${m.time}`}{m.venue && ` • ${m.venue}`}
+                                                </div>
+                                            </div>
+                                            <span className={`text-xs px-2.5 py-1 rounded-full font-medium ${statusStyle[m.status]}`}>{m.status}</span>
                                         </div>
                                     ))}
                                 </div>
                             </div>
                         ))}
+                </PageShell>
+            );
+        }
+
+        // ================================================================
+        // STANDINGS VIEW
+        // ================================================================
+        function StandingsView({ standings }) {
+            return (
+                <PageShell title="Standings">
+                    <div className="bg-white rounded-xl shadow-sm overflow-hidden">
+                        <table className="w-full text-sm">
+                            <thead className="bg-green-800 text-white">
+                                <tr>
+                                    <th className="text-left px-4 py-3">#</th>
+                                    <th className="text-left px-4 py-3">Team</th>
+                                    <th className="text-center px-3 py-3 hidden sm:table-cell">Played</th>
+                                    <th className="text-center px-3 py-3">W</th>
+                                    <th className="text-center px-3 py-3">L</th>
+                                    <th className="text-center px-3 py-3">Pts</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {standings.length === 0
+                                    ? <tr><td colSpan="6" className="text-center py-10 text-gray-400">No results yet</td></tr>
+                                    : standings.map((s, i) => (
+                                        <tr key={s.teamId} className={`border-t border-gray-100 hover:bg-gray-50 ${i < 3 ? 'bg-green-50' : ''}`}>
+                                            <td className="px-4 py-3 text-gray-500">{['🥇','🥈','🥉'][i] || i + 1}</td>
+                                            <td className="px-4 py-3 font-semibold text-gray-800">{s.name}</td>
+                                            <td className="text-center px-3 py-3 text-gray-500 hidden sm:table-cell">{s.played}</td>
+                                            <td className="text-center px-3 py-3 text-green-700 font-bold">{s.won}</td>
+                                            <td className="text-center px-3 py-3 text-red-400">{s.lost}</td>
+                                            <td className="text-center px-3 py-3 font-bold text-gray-800">{s.points}</td>
+                                        </tr>
+                                    ))}
+                            </tbody>
+                        </table>
                     </div>
-                    <button 
-                        onClick={handleSave}
-                        className="w-full bg-purple-600 text-white py-3 rounded-lg hover:bg-purple-700 font-semibold"
-                    >
-                        Save All Teams
-                    </button>
+                    <p className="text-xs text-gray-400 mt-2">Win = 3 pts • Loss = 1 pt</p>
+                </PageShell>
+            );
+        }
+
+        // ================================================================
+        // MY DASHBOARD
+        // ================================================================
+        function MyDashboard({ teams, matches }) {
+            const { profile } = useAuth();
+            const myTeam   = teams.find(t => t.id === profile.teamId);
+            const teamName = id => teams.find(t => t.id === id)?.name || 'TBD';
+            const myMatches = matches.filter(m => m.team1Id === profile.teamId || m.team2Id === profile.teamId);
+            const upcoming  = myMatches.filter(m => m.status === STATUS.SCHEDULED);
+            const done      = myMatches.filter(m => m.status === STATUS.COMPLETED).reverse();
+            const roleBadge = { [ROLES.ADMIN]: 'bg-red-100 text-red-700', [ROLES.CAPTAIN]: 'bg-blue-100 text-blue-700', [ROLES.PLAYER]: 'bg-green-100 text-green-700' };
+
+            return (
+                <div className="space-y-5">
+                    <div className="bg-white rounded-xl shadow-sm p-6 flex items-center gap-5">
+                        <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center text-3xl">👤</div>
+                        <div>
+                            <h2 className="text-xl font-bold text-gray-800">{profile.name}</h2>
+                            <p className="text-sm text-gray-500">{profile.email}</p>
+                            <div className="flex gap-2 mt-1.5 flex-wrap">
+                                <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${roleBadge[profile.role]}`}>{profile.role}</span>
+                                {myTeam && <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">{myTeam.name}</span>}
+                            </div>
+                        </div>
+                    </div>
+
+                    {!myTeam && profile.role !== ROLES.ADMIN && (
+                        <AlertBox type="warning">You haven't been assigned to a team yet. Contact your league admin.</AlertBox>
+                    )}
+
+                    {myTeam && (
+                        <div className="grid md:grid-cols-2 gap-5">
+                            <Card title="Upcoming Matches">
+                                {upcoming.length === 0
+                                    ? <Empty>No upcoming matches</Empty>
+                                    : upcoming.map(m => (
+                                        <div key={m.id} className="mb-3 pb-3 border-b border-gray-100 last:border-0">
+                                            <div className="text-sm font-medium text-gray-800">{teamName(m.team1Id)} vs {teamName(m.team2Id)}</div>
+                                            <div className="text-xs text-gray-400">{fmtDate(m.date)}{m.venue && ` • ${m.venue}`}</div>
+                                        </div>
+                                    ))}
+                            </Card>
+                            <Card title="Match History">
+                                {done.length === 0
+                                    ? <Empty>No completed matches</Empty>
+                                    : done.slice(0, 6).map(m => {
+                                        const won = m.winnerId === profile.teamId;
+                                        const opp = m.team1Id === profile.teamId ? m.team2Id : m.team1Id;
+                                        return (
+                                            <div key={m.id} className="flex items-center gap-3 mb-3 pb-3 border-b border-gray-100 last:border-0">
+                                                <span className={`text-xs font-bold px-2 py-0.5 rounded ${won ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-600'}`}>{won ? 'W' : 'L'}</span>
+                                                <div>
+                                                    <div className="text-sm text-gray-800">vs {teamName(opp)}</div>
+                                                    {m.score && <div className="text-xs text-gray-400 font-mono">{m.score}</div>}
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                            </Card>
+                        </div>
+                    )}
                 </div>
             );
         }
 
-        function MatchManager({ matches, addMatch, editMatch, deleteMatch, teams }) {
-            const [newMatch, setNewMatch] = useState({
-                team1: 1,
-                team2: 2,
-                court: 1,
-                players: '',
-                time: ''
+        // ================================================================
+        // SUBMIT RESULT (Captain / Admin)
+        // ================================================================
+        function SubmitResult({ matches, teams }) {
+            const { profile } = useAuth();
+            const [matchId,  setMatchId]  = useState('');
+            const [score,    setScore]    = useState('');
+            const [winnerId, setWinnerId] = useState('');
+            const [notes,    setNotes]    = useState('');
+            const [loading,  setLoading]  = useState(false);
+            const [msg,      setMsg]      = useState(null); // { type, text }
+
+            const teamName = id => teams.find(t => t.id === id)?.name || 'TBD';
+            const eligible = matches.filter(m => {
+                if (m.status !== STATUS.SCHEDULED) return false;
+                if (profile.role === ROLES.ADMIN) return true;
+                return m.team1Id === profile.teamId || m.team2Id === profile.teamId;
             });
-            const [editingMatch, setEditingMatch] = useState(null);
+            const selected = matches.find(m => m.id === matchId);
 
-            const handleAddMatch = () => {
-                if (newMatch.team1 === newMatch.team2) {
-                    alert('Please select different teams');
-                    return;
+            const submit = async (e) => {
+                e.preventDefault();
+                if (!matchId || !score.trim() || !winnerId) {
+                    setMsg({ type: 'error', text: 'Please fill in all required fields.' }); return;
                 }
-                addMatch(newMatch);
-                setNewMatch({ team1: 1, team2: 2, court: 1, players: '', time: '' });
-            };
-
-            const handleEditClick = (match) => {
-                setEditingMatch({
-                    id: match.id,
-                    team1: match.team1,
-                    team2: match.team2,
-                    court: match.court,
-                    players: match.players || '',
-                    time: match.time || ''
-                });
-            };
-
-            const handleSaveEdit = () => {
-                if (editingMatch.team1 === editingMatch.team2) {
-                    alert('Please select different teams');
-                    return;
-                }
-                const { id, ...matchData } = editingMatch;
-                editMatch(id, matchData);
-                setEditingMatch(null);
-            };
-
-            const handleCancelEdit = () => {
-                setEditingMatch(null);
+                setLoading(true); setMsg(null);
+                try {
+                    await db.collection('matches').doc(matchId).update({
+                        status: STATUS.COMPLETED,
+                        score: score.trim(),
+                        winnerId,
+                        notes: notes.trim(),
+                        submittedBy: profile.id,
+                        submittedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    });
+                    setMsg({ type: 'success', text: 'Result submitted successfully!' });
+                    setMatchId(''); setScore(''); setWinnerId(''); setNotes('');
+                } catch {
+                    setMsg({ type: 'error', text: 'Failed to submit. Please try again.' });
+                } finally { setLoading(false); }
             };
 
             return (
-                <div className="space-y-6">
-                    <div className="bg-white rounded-lg shadow-md p-6">
-                        <h3 className="text-xl font-bold mb-4">Add New Match</h3>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <label className="block text-sm font-medium mb-2">Team 1</label>
-                                <select 
-                                    value={newMatch.team1}
-                                    onChange={(e) => setNewMatch({...newMatch, team1: parseInt(e.target.value)})}
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                >
-                                    {teams.map(team => (
-                                        <option key={team.id} value={team.id}>Team {team.id}</option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium mb-2">Team 2</label>
-                                <select 
-                                    value={newMatch.team2}
-                                    onChange={(e) => setNewMatch({...newMatch, team2: parseInt(e.target.value)})}
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                >
-                                    {teams.map(team => (
-                                        <option key={team.id} value={team.id}>Team {team.id}</option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium mb-2">Court</label>
-                                <select 
-                                    value={newMatch.court}
-                                    onChange={(e) => setNewMatch({...newMatch, court: parseInt(e.target.value)})}
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                >
-                                    {[1, 2, 3, 4].map(court => (
-                                        <option key={court} value={court}>Court {court}</option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium mb-2">Time</label>
-                                <input 
-                                    type="time"
-                                    value={newMatch.time}
-                                    onChange={(e) => setNewMatch({...newMatch, time: e.target.value})}
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                />
-                            </div>
-                            <div className="md:col-span-2">
-                                <label className="block text-sm font-medium mb-2">Players (optional)</label>
-                                <input 
-                                    type="text"
-                                    value={newMatch.players}
-                                    onChange={(e) => setNewMatch({...newMatch, players: e.target.value})}
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                    placeholder="e.g., 1.1 & 1.2 vs 2.1 & 2.2"
-                                />
-                            </div>
-                        </div>
-                        <button 
-                            onClick={handleAddMatch}
-                            className="mt-4 w-full bg-green-600 text-white py-2 rounded-lg hover:bg-green-700 font-semibold"
-                        >
-                            Add Match
-                        </button>
-                    </div>
+                <PageShell title="Submit Match Result">
+                    {eligible.length === 0
+                        ? <Empty>No pending matches to submit results for.</Empty>
+                        : (
+                            <form onSubmit={submit} className="bg-white rounded-xl shadow-sm p-6 space-y-5 max-w-xl">
+                                <div>
+                                    <label className="FormLabel">Select Match *</label>
+                                    <select value={matchId} onChange={e => { setMatchId(e.target.value); setWinnerId(''); }}
+                                        className="FormInput" required>
+                                        <option value="">Choose a match…</option>
+                                        {eligible.map(m => (
+                                            <option key={m.id} value={m.id}>
+                                                {teamName(m.team1Id)} vs {teamName(m.team2Id)} — {fmtDate(m.date)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
 
-                    {editingMatch && (
-                        <div className="bg-purple-50 rounded-lg shadow-md p-6 border-2 border-purple-300">
-                            <h3 className="text-xl font-bold mb-4 text-purple-700">Edit Match</h3>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div>
-                                    <label className="block text-sm font-medium mb-2">Team 1</label>
-                                    <select 
-                                        value={editingMatch.team1}
-                                        onChange={(e) => setEditingMatch({...editingMatch, team1: parseInt(e.target.value)})}
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                    >
-                                        {teams.map(team => (
-                                            <option key={team.id} value={team.id}>Team {team.id}</option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium mb-2">Team 2</label>
-                                    <select 
-                                        value={editingMatch.team2}
-                                        onChange={(e) => setEditingMatch({...editingMatch, team2: parseInt(e.target.value)})}
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                    >
-                                        {teams.map(team => (
-                                            <option key={team.id} value={team.id}>Team {team.id}</option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium mb-2">Court</label>
-                                    <select 
-                                        value={editingMatch.court}
-                                        onChange={(e) => setEditingMatch({...editingMatch, court: parseInt(e.target.value)})}
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                    >
-                                        {[1, 2, 3, 4].map(court => (
-                                            <option key={court} value={court}>Court {court}</option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium mb-2">Time</label>
-                                    <input 
-                                        type="time"
-                                        value={editingMatch.time}
-                                        onChange={(e) => setEditingMatch({...editingMatch, time: e.target.value})}
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                    />
-                                </div>
-                                <div className="md:col-span-2">
-                                    <label className="block text-sm font-medium mb-2">Players (optional)</label>
-                                    <input 
-                                        type="text"
-                                        value={editingMatch.players}
-                                        onChange={(e) => setEditingMatch({...editingMatch, players: e.target.value})}
-                                        className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                        placeholder="e.g., 1.1 & 1.2 vs 2.1 & 2.2"
-                                    />
-                                </div>
+                                {selected && (
+                                    <>
+                                        <div>
+                                            <label className="FormLabel">Match Score *</label>
+                                            <input type="text" value={score} onChange={e => setScore(e.target.value)}
+                                                placeholder="e.g. 6-4, 6-3  or  6-4, 3-6, 10-8"
+                                                className="FormInput" required />
+                                            <p className="text-xs text-gray-400 mt-1">Enter the full score as played</p>
+                                        </div>
+                                        <div>
+                                            <label className="FormLabel">Winner *</label>
+                                            <div className="grid grid-cols-2 gap-3">
+                                                {[selected.team1Id, selected.team2Id].map(tid => (
+                                                    <button key={tid} type="button" onClick={() => setWinnerId(tid)}
+                                                        className={`py-3 rounded-lg border-2 font-medium transition text-sm ${winnerId === tid ? 'border-green-500 bg-green-50 text-green-700' : 'border-gray-200 text-gray-700 hover:border-gray-300'}`}>
+                                                        {teamName(tid)}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <label className="FormLabel">Notes (optional)</label>
+                                            <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={2}
+                                                placeholder="Any additional info…" className="FormInput" />
+                                        </div>
+                                    </>
+                                )}
+
+                                {msg && <AlertBox type={msg.type}>{msg.text}</AlertBox>}
+                                <Btn loading={loading} disabled={!matchId}>Submit Result</Btn>
+                            </form>
+                        )}
+                </PageShell>
+            );
+        }
+
+        // ================================================================
+        // ADMIN PANEL
+        // ================================================================
+        function AdminPanel({ teams, matches, users }) {
+            const [tab, setTab] = useState('users');
+            const tabs = [
+                { key: 'users',   label: `Users (${users.filter(u => u.role === ROLES.PENDING).length ? '⚠ ' : ''}${users.length})` },
+                { key: 'teams',   label: `Teams (${teams.length})` },
+                { key: 'matches', label: `Matches (${matches.length})` },
+            ];
+
+            return (
+                <div className="space-y-4">
+                    <h2 className="text-2xl font-bold text-gray-800">Admin Panel</h2>
+                    <div className="flex gap-1 border-b border-gray-200 overflow-x-auto">
+                        {tabs.map(t => (
+                            <button key={t.key} onClick={() => setTab(t.key)}
+                                className={`px-4 py-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition ${tab === t.key ? 'border-green-600 text-green-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+                                {t.label}
+                            </button>
+                        ))}
+                    </div>
+                    {tab === 'users'   && <ManageUsers   users={users}   teams={teams} />}
+                    {tab === 'teams'   && <ManageTeams   teams={teams}   users={users} />}
+                    {tab === 'matches' && <ManageMatches matches={matches} teams={teams} />}
+                </div>
+            );
+        }
+
+        // ----------------------------------------------------------------
+        // Manage Users
+        // ----------------------------------------------------------------
+        function ManageUsers({ users, teams }) {
+            const [editing, setEditing] = useState(null);
+            const [loading, setLoading] = useState(false);
+            const [error,   setError]   = useState('');
+
+            const pending = users.filter(u => u.role === ROLES.PENDING);
+            const active  = users.filter(u => u.role !== ROLES.PENDING);
+
+            const saveUser = async (uid, data) => {
+                setLoading(true); setError('');
+                try { await db.collection('users').doc(uid).update(data); setEditing(null); }
+                catch { setError('Failed to update user.'); }
+                finally { setLoading(false); }
+            };
+
+            const UserRow = ({ u }) => (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between p-4 border-b border-gray-100 last:border-0 gap-2">
+                    <div>
+                        <div className="font-medium text-gray-800">{u.name}</div>
+                        <div className="text-sm text-gray-500">{u.email}</div>
+                        <div className="flex gap-2 mt-1 flex-wrap">
+                            <RolePill role={u.role} />
+                            {u.teamId && <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full">{teams.find(t => t.id === u.teamId)?.name || 'Unknown'}</span>}
+                        </div>
+                    </div>
+                    <button onClick={() => setEditing(u)} className="BtnSm bg-gray-100 hover:bg-gray-200 text-gray-700">Edit</button>
+                </div>
+            );
+
+            return (
+                <div className="space-y-4">
+                    {pending.length > 0 && (
+                        <div className="bg-yellow-50 border border-yellow-200 rounded-xl overflow-hidden">
+                            <div className="px-4 py-3 bg-yellow-100 border-b border-yellow-200">
+                                <h3 className="font-semibold text-yellow-800">Pending Approval ({pending.length})</h3>
                             </div>
-                            <div className="flex gap-2 mt-4">
-                                <button 
-                                    onClick={handleSaveEdit}
-                                    className="flex-1 bg-purple-600 text-white py-2 rounded-lg hover:bg-purple-700 font-semibold"
-                                >
-                                    Save Changes
-                                </button>
-                                <button 
-                                    onClick={handleCancelEdit}
-                                    className="flex-1 bg-gray-400 text-white py-2 rounded-lg hover:bg-gray-500 font-semibold"
-                                >
-                                    Cancel
-                                </button>
-                            </div>
+                            {pending.map(u => <UserRow key={u.id} u={u} />)}
                         </div>
                     )}
+                    <div className="bg-white rounded-xl shadow-sm overflow-hidden">
+                        <div className="px-4 py-3 border-b border-gray-100"><h3 className="font-semibold text-gray-800">Active Users ({active.length})</h3></div>
+                        {active.map(u => <UserRow key={u.id} u={u} />)}
+                        {active.length === 0 && <Empty className="py-8">No active users</Empty>}
+                    </div>
+                    {error && <AlertBox type="error">{error}</AlertBox>}
+                    {editing && (
+                        <Modal title={`Edit: ${editing.name}`} onClose={() => setEditing(null)}>
+                            <EditUserForm user={editing} teams={teams} loading={loading} onSave={saveUser} onClose={() => setEditing(null)} />
+                        </Modal>
+                    )}
+                </div>
+            );
+        }
 
-                    <div className="bg-white rounded-lg shadow-md p-6">
-                        <h3 className="text-xl font-bold mb-4">Current Matches ({matches.length})</h3>
-                        <div className="space-y-2 max-h-96 overflow-y-auto">
-                            {matches.map(match => (
-                                <div key={match.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                                    <div className="flex-1">
-                                        <div>
-                                            <span className="font-semibold">Team {match.team1} vs Team {match.team2}</span>
-                                            <span className="text-sm text-gray-600 ml-2">• Court {match.court}</span>
-                                            {match.time && <span className="text-sm text-purple-600 ml-2">• {match.time}</span>}
-                                        </div>
-                                        {match.players && (
-                                            <div className="text-xs text-gray-500 mt-1">{match.players}</div>
-                                        )}
-                                        <span className={`inline-block mt-1 text-xs px-2 py-1 rounded-full ${
-                                            match.status === 'completed' ? 'bg-green-100 text-green-800' :
-                                            match.status === 'in-progress' ? 'bg-yellow-100 text-yellow-800' :
-                                            'bg-gray-200 text-gray-700'
-                                        }`}>
-                                            {match.status}
-                                        </span>
-                                    </div>
-                                    <div className="flex gap-2 ml-4">
-                                        <button 
-                                            onClick={() => handleEditClick(match)}
-                                            className="px-3 py-1 bg-blue-500 text-white rounded hover:bg-blue-600 text-sm"
-                                        >
-                                            Edit
-                                        </button>
-                                        <button 
-                                            onClick={() => {
-                                                if (confirm('Delete this match?')) {
-                                                    deleteMatch(match.id);
-                                                }
-                                            }}
-                                            className="px-3 py-1 bg-red-500 text-white rounded hover:bg-red-600 text-sm"
-                                        >
-                                            Delete
-                                        </button>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
+        function EditUserForm({ user, teams, loading, onSave, onClose }) {
+            const [role,   setRole]   = useState(user.role);
+            const [teamId, setTeamId] = useState(user.teamId || '');
+
+            return (
+                <div className="space-y-4">
+                    <div>
+                        <label className="FormLabel">Role</label>
+                        <select value={role} onChange={e => setRole(e.target.value)} className="FormInput">
+                            <option value={ROLES.PENDING}>Pending</option>
+                            <option value={ROLES.PLAYER}>Player</option>
+                            <option value={ROLES.CAPTAIN}>Captain</option>
+                            <option value={ROLES.ADMIN}>Admin</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label className="FormLabel">Team</label>
+                        <select value={teamId} onChange={e => setTeamId(e.target.value)} className="FormInput">
+                            <option value="">No team</option>
+                            {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                        </select>
+                    </div>
+                    <div className="flex gap-3 pt-1">
+                        <Btn loading={loading} onClick={() => onSave(user.id, { role, teamId: teamId || null })} type="button">Save</Btn>
+                        <button type="button" onClick={onClose} className="flex-1 bg-gray-100 text-gray-700 py-2 rounded-lg font-medium hover:bg-gray-200 transition">Cancel</button>
                     </div>
                 </div>
             );
         }
 
-        ReactDOM.render(<TournamentApp />, document.getElementById('root'));
+        // ----------------------------------------------------------------
+        // Manage Teams
+        // ----------------------------------------------------------------
+        function ManageTeams({ teams, users }) {
+            const [showForm, setShowForm] = useState(false);
+            const [editing,  setEditing]  = useState(null);
+            const [loading,  setLoading]  = useState(false);
+            const [error,    setError]    = useState('');
+
+            const captains = users.filter(u => [ROLES.CAPTAIN, ROLES.ADMIN].includes(u.role));
+
+            const saveTeam = async (data) => {
+                setLoading(true); setError('');
+                try {
+                    if (editing) {
+                        await db.collection('teams').doc(editing.id).update(data);
+                    } else {
+                        await db.collection('teams').add({ ...data, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+                    }
+                    setShowForm(false); setEditing(null);
+                } catch { setError('Failed to save team.'); }
+                finally { setLoading(false); }
+            };
+
+            const deleteTeam = async (id) => {
+                if (!confirm('Delete this team? Players will be unassigned.')) return;
+                setLoading(true);
+                try { await db.collection('teams').doc(id).delete(); }
+                catch { setError('Failed to delete team.'); }
+                finally { setLoading(false); }
+            };
+
+            return (
+                <div className="space-y-4">
+                    <div className="flex justify-end">
+                        <button onClick={() => { setEditing(null); setShowForm(true); }} className="BtnPrimary">+ Add Team</button>
+                    </div>
+                    {error && <AlertBox type="error">{error}</AlertBox>}
+                    <div className="bg-white rounded-xl shadow-sm overflow-hidden">
+                        {teams.map(team => {
+                            const captain = users.find(u => u.id === team.captainId);
+                            const count   = users.filter(u => u.teamId === team.id).length;
+                            return (
+                                <div key={team.id} className="flex items-center justify-between p-4 border-b border-gray-100 last:border-0 gap-3">
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold"
+                                            style={{ backgroundColor: team.color || '#166534' }}>{team.name[0]}</div>
+                                        <div>
+                                            <div className="font-semibold text-gray-800">{team.name}</div>
+                                            <div className="text-sm text-gray-500">{captain ? `Capt: ${captain.name}` : 'No captain'} • {count} players</div>
+                                        </div>
+                                    </div>
+                                    <div className="flex gap-2">
+                                        <button onClick={() => { setEditing(team); setShowForm(true); }} className="BtnSm bg-gray-100 hover:bg-gray-200 text-gray-700">Edit</button>
+                                        <button onClick={() => deleteTeam(team.id)} className="BtnSm bg-red-50 hover:bg-red-100 text-red-600">Del</button>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                        {teams.length === 0 && <Empty className="py-8">No teams yet. Add one!</Empty>}
+                    </div>
+                    {showForm && (
+                        <Modal title={editing ? 'Edit Team' : 'Add Team'} onClose={() => { setShowForm(false); setEditing(null); }}>
+                            <TeamForm team={editing} captains={captains} loading={loading} onSave={saveTeam} onClose={() => { setShowForm(false); setEditing(null); }} />
+                        </Modal>
+                    )}
+                </div>
+            );
+        }
+
+        function TeamForm({ team, captains, loading, onSave, onClose }) {
+            const [name,      setName]      = useState(team?.name || '');
+            const [captainId, setCaptainId] = useState(team?.captainId || '');
+            const [color,     setColor]     = useState(team?.color || '#166534');
+
+            return (
+                <div className="space-y-4">
+                    <div>
+                        <label className="FormLabel">Team Name *</label>
+                        <input value={name} onChange={e => setName(e.target.value)} placeholder="Team name" className="FormInput" />
+                    </div>
+                    <div>
+                        <label className="FormLabel">Captain</label>
+                        <select value={captainId} onChange={e => setCaptainId(e.target.value)} className="FormInput">
+                            <option value="">None assigned</option>
+                            {captains.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                        </select>
+                    </div>
+                    <div>
+                        <label className="FormLabel">Team Color</label>
+                        <div className="flex items-center gap-3">
+                            <input type="color" value={color} onChange={e => setColor(e.target.value)} className="h-10 w-16 rounded border border-gray-300 cursor-pointer" />
+                            <span className="text-sm text-gray-500">{color}</span>
+                        </div>
+                    </div>
+                    <div className="flex gap-3 pt-1">
+                        <Btn loading={loading} disabled={!name} onClick={() => onSave({ name: name.trim(), captainId: captainId || null, color })} type="button">Save Team</Btn>
+                        <button type="button" onClick={onClose} className="flex-1 bg-gray-100 text-gray-700 py-2 rounded-lg font-medium hover:bg-gray-200 transition">Cancel</button>
+                    </div>
+                </div>
+            );
+        }
+
+        // ----------------------------------------------------------------
+        // Manage Matches
+        // ----------------------------------------------------------------
+        function ManageMatches({ matches, teams }) {
+            const [showForm, setShowForm] = useState(false);
+            const [editing,  setEditing]  = useState(null);
+            const [loading,  setLoading]  = useState(false);
+            const [error,    setError]    = useState('');
+
+            const teamName = id => teams.find(t => t.id === id)?.name || 'TBD';
+            const statusStyle = { scheduled: 'bg-blue-100 text-blue-700', completed: 'bg-green-100 text-green-700', walkover: 'bg-yellow-100 text-yellow-700', cancelled: 'bg-red-100 text-red-700' };
+
+            const saveMatch = async (data) => {
+                setLoading(true); setError('');
+                try {
+                    if (editing) {
+                        await db.collection('matches').doc(editing.id).update(data);
+                    } else {
+                        await db.collection('matches').add({
+                            ...data, status: STATUS.SCHEDULED, score: null, winnerId: null,
+                            submittedBy: null, submittedAt: null,
+                            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                        });
+                    }
+                    setShowForm(false); setEditing(null);
+                } catch { setError('Failed to save match.'); }
+                finally { setLoading(false); }
+            };
+
+            const deleteMatch = async (id) => {
+                if (!confirm('Delete this match?')) return;
+                setLoading(true);
+                try { await db.collection('matches').doc(id).delete(); }
+                catch { setError('Failed to delete match.'); }
+                finally { setLoading(false); }
+            };
+
+            return (
+                <div className="space-y-4">
+                    <div className="flex justify-end">
+                        <button onClick={() => { setEditing(null); setShowForm(true); }} className="BtnPrimary">+ Schedule Match</button>
+                    </div>
+                    {error && <AlertBox type="error">{error}</AlertBox>}
+                    <div className="bg-white rounded-xl shadow-sm overflow-hidden">
+                        {matches.map(m => (
+                            <div key={m.id} className="flex flex-col sm:flex-row sm:items-center justify-between p-4 border-b border-gray-100 last:border-0 gap-3">
+                                <div>
+                                    <div className="font-semibold text-gray-800">{teamName(m.team1Id)} vs {teamName(m.team2Id)}</div>
+                                    <div className="text-sm text-gray-500">{fmtDate(m.date)}{m.time && ` • ${m.time}`}{m.venue && ` • ${m.venue}`}{m.round && ` • ${m.round}`}</div>
+                                    {m.score && <div className="text-sm text-green-600 font-mono">{m.score}</div>}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusStyle[m.status]}`}>{m.status}</span>
+                                    <button onClick={() => { setEditing(m); setShowForm(true); }} className="BtnSm bg-gray-100 hover:bg-gray-200 text-gray-700">Edit</button>
+                                    <button onClick={() => deleteMatch(m.id)} className="BtnSm bg-red-50 hover:bg-red-100 text-red-600">Del</button>
+                                </div>
+                            </div>
+                        ))}
+                        {matches.length === 0 && <Empty className="py-8">No matches yet. Schedule one!</Empty>}
+                    </div>
+                    {showForm && (
+                        <Modal title={editing ? 'Edit Match' : 'Schedule Match'} onClose={() => { setShowForm(false); setEditing(null); }}>
+                            <MatchForm match={editing} teams={teams} loading={loading} onSave={saveMatch} onClose={() => { setShowForm(false); setEditing(null); }} />
+                        </Modal>
+                    )}
+                </div>
+            );
+        }
+
+        function MatchForm({ match, teams, loading, onSave, onClose }) {
+            const toInputDate = ts => {
+                if (!ts) return '';
+                const d = ts.toDate ? ts.toDate() : new Date(ts);
+                return d.toISOString().slice(0, 10);
+            };
+
+            const [team1Id,  setTeam1]   = useState(match?.team1Id || '');
+            const [team2Id,  setTeam2]   = useState(match?.team2Id || '');
+            const [date,     setDate]    = useState(toInputDate(match?.date));
+            const [time,     setTime]    = useState(match?.time || '');
+            const [venue,    setVenue]   = useState(match?.venue || '');
+            const [round,    setRound]   = useState(match?.round || '');
+            const [status,   setStatus]  = useState(match?.status || STATUS.SCHEDULED);
+            const [score,    setScore]   = useState(match?.score || '');
+            const [winnerId, setWinner]  = useState(match?.winnerId || '');
+            const [err,      setErr]     = useState('');
+
+            const save = () => {
+                if (!team1Id || !team2Id || !date) { setErr('Teams and date are required.'); return; }
+                if (team1Id === team2Id) { setErr('Teams must be different.'); return; }
+                const data = {
+                    team1Id, team2Id,
+                    date: firebase.firestore.Timestamp.fromDate(new Date(date + 'T12:00:00')),
+                    time, venue, round, status,
+                    ...(score    ? { score }    : {}),
+                    ...(winnerId ? { winnerId } : { winnerId: null }),
+                };
+                onSave(data);
+            };
+
+            const showResult = status === STATUS.COMPLETED || status === STATUS.WALKOVER;
+
+            return (
+                <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label className="FormLabel">Team 1 *</label>
+                            <select value={team1Id} onChange={e => setTeam1(e.target.value)} className="FormInput">
+                                <option value="">Select…</option>
+                                {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                            </select>
+                        </div>
+                        <div>
+                            <label className="FormLabel">Team 2 *</label>
+                            <select value={team2Id} onChange={e => setTeam2(e.target.value)} className="FormInput">
+                                <option value="">Select…</option>
+                                {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                            </select>
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label className="FormLabel">Date *</label>
+                            <input type="date" value={date} onChange={e => setDate(e.target.value)} className="FormInput" />
+                        </div>
+                        <div>
+                            <label className="FormLabel">Time</label>
+                            <input type="time" value={time} onChange={e => setTime(e.target.value)} className="FormInput" />
+                        </div>
+                    </div>
+                    <div>
+                        <label className="FormLabel">Venue / Court</label>
+                        <input value={venue} onChange={e => setVenue(e.target.value)} placeholder="e.g. Court 1 – ADTC" className="FormInput" />
+                    </div>
+                    <div>
+                        <label className="FormLabel">Round / Week</label>
+                        <input value={round} onChange={e => setRound(e.target.value)} placeholder="e.g. Week 3, Round 2…" className="FormInput" />
+                    </div>
+                    <div>
+                        <label className="FormLabel">Status</label>
+                        <select value={status} onChange={e => setStatus(e.target.value)} className="FormInput">
+                            {Object.values(STATUS).map(s => <option key={s} value={s}>{s}</option>)}
+                        </select>
+                    </div>
+                    {showResult && (
+                        <>
+                            <div>
+                                <label className="FormLabel">Score</label>
+                                <input value={score} onChange={e => setScore(e.target.value)} placeholder="e.g. 6-4, 6-3" className="FormInput" />
+                            </div>
+                            <div>
+                                <label className="FormLabel">Winner</label>
+                                <select value={winnerId} onChange={e => setWinner(e.target.value)} className="FormInput">
+                                    <option value="">Select winner…</option>
+                                    {team1Id && <option value={team1Id}>{teams.find(t => t.id === team1Id)?.name}</option>}
+                                    {team2Id && <option value={team2Id}>{teams.find(t => t.id === team2Id)?.name}</option>}
+                                </select>
+                            </div>
+                        </>
+                    )}
+                    {err && <AlertBox type="error">{err}</AlertBox>}
+                    <div className="flex gap-3 pt-1">
+                        <Btn loading={loading} onClick={save} type="button">Save Match</Btn>
+                        <button type="button" onClick={onClose} className="flex-1 bg-gray-100 text-gray-700 py-2 rounded-lg font-medium hover:bg-gray-200 transition">Cancel</button>
+                    </div>
+                </div>
+            );
+        }
+
+        // ================================================================
+        // SHARED UI PRIMITIVES
+        // ================================================================
+        function Field({ label, type = 'text', value, onChange, placeholder }) {
+            return (
+                <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
+                    <input type={type} value={value} onChange={e => onChange(e.target.value)}
+                        placeholder={placeholder}
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500"
+                        required />
+                </div>
+            );
+        }
+
+        function Btn({ children, loading, disabled, onClick, type = 'submit' }) {
+            return (
+                <button type={type} onClick={onClick} disabled={loading || disabled}
+                    className="flex-1 bg-green-600 text-white py-2 rounded-lg font-semibold hover:bg-green-700 disabled:opacity-50 transition text-sm">
+                    {loading ? 'Saving…' : children}
+                </button>
+            );
+        }
+
+        function AlertBox({ type, children }) {
+            const styles = { error: 'bg-red-50 border-red-200 text-red-700', success: 'bg-green-50 border-green-200 text-green-700', warning: 'bg-yellow-50 border-yellow-200 text-yellow-700' };
+            return <div className={`border px-3 py-2 rounded-lg text-sm ${styles[type]}`}>{children}</div>;
+        }
+
+        function Card({ title, children }) {
+            return (
+                <div className="bg-white rounded-xl shadow-sm p-5">
+                    <h3 className="font-bold text-gray-800 mb-3 flex items-center gap-2 text-sm">{title}</h3>
+                    {children}
+                </div>
+            );
+        }
+
+        function Empty({ children, className }) {
+            return <p className={`text-gray-400 text-sm text-center py-4 ${className || ''}`}>{children}</p>;
+        }
+
+        function PageShell({ title, children }) {
+            return (
+                <div className="space-y-4">
+                    {title && <h2 className="text-2xl font-bold text-gray-800">{title}</h2>}
+                    {children}
+                </div>
+            );
+        }
+
+        function RolePill({ role }) {
+            const styles = { admin: 'bg-red-100 text-red-700', captain: 'bg-blue-100 text-blue-700', player: 'bg-green-100 text-green-700', pending: 'bg-gray-100 text-gray-600' };
+            return <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${styles[role] || ''}`}>{role}</span>;
+        }
+
+        function Modal({ title, onClose, children }) {
+            return (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+                    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md">
+                        <div className="flex items-center justify-between p-5 border-b border-gray-100">
+                            <h3 className="font-bold text-gray-800">{title}</h3>
+                            <button onClick={onClose} className="text-gray-400 hover:text-gray-600 transition">
+                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                                </svg>
+                            </button>
+                        </div>
+                        <div className="p-5">{children}</div>
+                    </div>
+                </div>
+            );
+        }
+
+        // Tailwind doesn't pick up dynamic class strings — we use inline styles + className strings instead.
+        // The .FormLabel and .FormInput class patterns are defined via Tailwind @apply below
+        // but since we can't use PostCSS here, we apply them directly in each element.
+        // The strings "FormLabel" and "FormInput" in JSX above are actually invalid — fix:
+        // (We use a global style trick via document.createElement)
+        const style = document.createElement('style');
+        style.textContent = `
+            .FormLabel  { display:block; font-size:.875rem; font-weight:500; color:#374151; margin-bottom:.25rem; }
+            .FormInput  { display:block; width:100%; border:1px solid #d1d5db; border-radius:.5rem; padding:.5rem .75rem; font-size:.875rem; outline:none; }
+            .FormInput:focus { ring: 2px; border-color:#16a34a; box-shadow:0 0 0 2px #bbf7d0; }
+            .BtnPrimary { background:#16a34a; color:white; padding:.5rem 1rem; border-radius:.5rem; font-size:.875rem; font-weight:600; cursor:pointer; transition:background .15s; }
+            .BtnPrimary:hover { background:#15803d; }
+            .BtnSm { padding:.375rem .75rem; border-radius:.375rem; font-size:.875rem; cursor:pointer; transition:background .15s; white-space:nowrap; }
+        `;
+        document.head.appendChild(style);
+
+        // ================================================================
+        // RENDER
+        // ================================================================
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
     </script>
 </body>
 </html>

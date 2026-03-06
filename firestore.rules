@@ -1,0 +1,112 @@
+rules_version = '2';
+
+// ============================================================
+// Abu Dhabi Women's Tennis League — Firestore Security Rules
+// ============================================================
+// Deploy these rules in the Firebase Console:
+//   Firestore → Rules → paste → Publish
+// OR via CLI: firebase deploy --only firestore:rules
+// ============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helper functions ─────────────────────────────────────
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Reads caller's own profile from Firestore (used for role checks)
+    function callerProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && callerProfile().role == 'admin';
+    }
+
+    function isCaptainOrAdmin() {
+      return isSignedIn() && callerProfile().role in ['captain', 'admin'];
+    }
+
+    function isApproved() {
+      return isSignedIn() && callerProfile().role != 'pending';
+    }
+
+    // Captains can only submit for matches belonging to their own team
+    function isMatchCaptain(matchData) {
+      return isCaptainOrAdmin()
+          && callerProfile().teamId in [matchData.team1Id, matchData.team2Id];
+    }
+
+    // Keys a captain is allowed to change when submitting a result
+    function resultKeysOnly() {
+      return request.resource.data.diff(resource.data)
+             .affectedKeys()
+             .hasOnly(['score', 'winnerId', 'status', 'notes', 'submittedBy', 'submittedAt']);
+    }
+
+    // ── users/{userId} ───────────────────────────────────────
+    match /users/{userId} {
+      // Any signed-in (approved or pending) user can read profiles.
+      // Needed to show team rosters and captain names.
+      allow read: if isSignedIn();
+
+      // Self-registration: a new user creates their OWN document right after
+      // Firebase Auth account creation (role will be 'pending').
+      allow create: if isSignedIn()
+                    && request.auth.uid == userId
+                    && request.resource.data.role == 'pending';
+
+      // Admins can update anyone (role, teamId, etc.)
+      // Players/captains can update only their own non-privileged fields (name).
+      allow update: if isAdmin()
+                    || (
+                      isSignedIn()
+                      && request.auth.uid == userId
+                      && !request.resource.data.diff(resource.data)
+                          .affectedKeys()
+                          .hasAny(['role', 'teamId'])
+                    );
+
+      // Only admins can delete accounts from Firestore.
+      allow delete: if isAdmin();
+    }
+
+    // ── teams/{teamId} ───────────────────────────────────────
+    match /teams/{teamId} {
+      // All approved users can read teams (needed for schedule, standings).
+      allow read: if isApproved();
+
+      // Only admins can create, update, or delete teams.
+      allow write: if isAdmin();
+    }
+
+    // ── matches/{matchId} ────────────────────────────────────
+    match /matches/{matchId} {
+      // All approved users can read matches.
+      allow read: if isApproved();
+
+      // Only admins schedule or delete matches.
+      allow create: if isAdmin();
+      allow delete: if isAdmin();
+
+      // Admins can update any field.
+      // Captains can update a SCHEDULED match that belongs to their team,
+      // but only the result-related fields.
+      allow update: if isAdmin()
+                    || (
+                      isMatchCaptain(resource.data)
+                      && resource.data.status == 'scheduled'
+                      && resultKeysOnly()
+                    );
+    }
+
+    // ── config/{docId} (optional: season settings, rules text, etc.) ──
+    match /config/{docId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+  }
+}
